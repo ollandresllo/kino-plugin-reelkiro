@@ -1,213 +1,41 @@
-/// <reference path="./kino.d.ts" />
-
-const BASE_URL = "https://reelkiro.com";
-const HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-  "Accept-Language": "es-419,es;q=0.9"
-};
-
-function cleanStr(str) {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function parseCards(html) {
-  const items = [];
-  const seen = new Set();
-
-  const aRegex = /<a\b[^>]*href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
-
-  while ((match = aRegex.exec(html)) !== null) {
-    const path = match[1];
-    if (seen.has(path)) continue;
-
-    const block = match[2];
-    const posterMatch = block.match(/\/img\/posters\/([a-zA-Z0-9_-]+)-(?:240|480)\.webp/i);
-    if (!posterMatch) continue;
-
-    // Extrae el título desde el span con line-clamp o encabezados
-    const spanTitle = block.match(/<span[^>]*line-clamp[^>]*>([\s\S]*?)<\/span>/i);
-    const headingTitle = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
-
-    let title = "";
-    if (spanTitle) {
-      title = cleanStr(spanTitle[1]);
-    } else if (headingTitle) {
-      title = cleanStr(headingTitle[1]);
-    } else {
-      title = cleanStr(
-        block
-          .replace(/<span[^>]*sr-only[^>]*>[\s\S]*?<\/span>/gi, "")
-          .replace(/\b\d+\s*vistas\b/gi, "")
-          .replace(/\b\d+\s*ep\.?\b/gi, "")
-          .replace(/\b(?:Nuevo|Subió \d+|Bajó \d+)\b/gi, "")
-          .replace(/^\d+\s+/, "")
-      );
-    }
-
-    if (title && title.length > 1) {
-      seen.add(path);
-      items.push({
-        id: path,
-        title,
-        poster: `${BASE_URL}/img/posters/${posterMatch[1]}-480.webp`,
-        type: "series"
-      });
-    }
-  }
-
-  return items;
-}
-
 export async function home() {
   try {
     const res = await kino.fetch(`${BASE_URL}/es`, { headers: HEADERS });
-    if (!res.ok) return [];
-
     const html = await res.text();
     const items = parseCards(html);
 
-    if (items.length === 0) return [];
+    if (items.length === 0) {
+      // Muestra en la app qué respondió realmente el servidor
+      const snippet = html.slice(0, 120).replace(/\s+/g, " ");
+      return [
+        {
+          title: `DEBUG: HTTP ${res.status} | Bytes: ${html.length} | ${snippet}`,
+          items: [
+            {
+              id: "/es/drama/las-clases-de-autodefensa-del-suegro",
+              title: "Prueba directa (Toca aquí)",
+              poster: "https://reelkiro.com",
+              type: "series"
+            }
+          ]
+        }
+      ];
+    }
 
-    const sections = [
+    return [{ title: "Lo más visto", items }];
+  } catch (e) {
+    return [
       {
-        title: "Lo más visto",
-        items: items.slice(0, 10)
+        title: `ERROR: ${String(e.message || e)}`,
+        items: [
+          {
+            id: "/es/drama/las-clases-de-autodefensa-del-suegro",
+            title: "Prueba directa",
+            poster: "https://reelkiro.com",
+            type: "series"
+          }
+        ]
       }
     ];
-
-    if (items.length > 10) {
-      sections.push({
-        title: "Recién agregados",
-        items: items.slice(10)
-      });
-    }
-
-    return sections;
-  } catch (e) {
-    return [];
-  }
-}
-
-export async function search(query) {
-  try {
-    const res = await kino.fetch(`${BASE_URL}/es/buscar?q=${encodeURIComponent(query)}`, {
-      headers: HEADERS
-    });
-    if (!res.ok) return [];
-
-    const html = await res.text();
-    return parseCards(html);
-  } catch (e) {
-    return [];
-  }
-}
-
-export async function episodes(id) {
-  try {
-    const cleanId = id.startsWith("http") ? new URL(id).pathname : id;
-    const res = await kino.fetch(`${BASE_URL}${cleanId}`, { headers: HEADERS });
-    const html = await res.text();
-    const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
-
-    const titleMatch = text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    const title = titleMatch ? cleanStr(titleMatch[1]) : "Drama ReelKiro";
-
-    const epList = [];
-    const seen = new Set();
-
-    const capRegex = new RegExp(`${cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/cap-(\\d+)`, "gi");
-    let m;
-    while ((m = capRegex.exec(text)) !== null) {
-      const num = parseInt(m[1], 10);
-      if (!seen.has(num)) {
-        seen.add(num);
-        epList.push({
-          id: `${cleanId}/cap-${num}`,
-          season: 1,
-          episode: num,
-          title: `Episodio ${num}`
-        });
-      }
-    }
-
-    if (epList.length <= 1) {
-      const countMatch =
-        text.match(/"(?:episodeCount|totalEpisodes|episodesCount)"\s*:\s*(\d+)/i) ||
-        text.match(/(\d+)\s*episodios/i) ||
-        text.match(/(\d+)\s*ep\./i);
-      const total = countMatch ? parseInt(countMatch[1], 10) : 0;
-      for (let i = 1; i <= total; i++) {
-        if (!seen.has(i)) {
-          seen.add(i);
-          epList.push({
-            id: `${cleanId}/cap-${i}`,
-            season: 1,
-            episode: i,
-            title: `Episodio ${i}`
-          });
-        }
-      }
-    }
-
-    epList.sort((a, b) => a.episode - b.episode);
-    return { id: cleanId, title, episodes: epList };
-  } catch (e) {
-    return { id: String(id), title: "Drama ReelKiro", episodes: [] };
-  }
-}
-
-export async function resolve(episodeId) {
-  try {
-    const url = episodeId.startsWith("http") ? episodeId : `${BASE_URL}${episodeId}`;
-    const res = await kino.fetch(url, { headers: { ...HEADERS, Referer: BASE_URL } });
-    const html = await res.text();
-    const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
-
-    const directM3u8 = text.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/i);
-    if (directM3u8) {
-      return {
-        streams: [{ url: directM3u8[1], quality: "Auto", headers: { Referer: BASE_URL } }]
-      };
-    }
-
-    const sourceRegex = /\/api\/source\/([a-zA-Z0-9_-]+)/g;
-    const streams = [];
-    const seenSrc = new Set();
-    let sMatch;
-
-    while ((sMatch = sourceRegex.exec(text)) !== null && streams.length < 3) {
-      const srcId = sMatch[1];
-      if (seenSrc.has(srcId)) continue;
-      seenSrc.add(srcId);
-
-      const srcRes = await kino.fetch(`${BASE_URL}/api/source/${srcId}`, {
-        headers: { ...HEADERS, Referer: url }
-      });
-      if (!srcRes.ok) continue;
-
-      const srcBody = (await srcRes.text()).replace(/\\\//g, "/");
-      const m3u8 = srcBody.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
-      if (m3u8) {
-        streams.push({
-          url: m3u8[1],
-          quality: `Fuente ${streams.length + 1}`,
-          headers: { Referer: BASE_URL }
-        });
-      }
-    }
-
-    return { streams };
-  } catch (e) {
-    return { streams: [] };
   }
 }
