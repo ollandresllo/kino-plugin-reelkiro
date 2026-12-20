@@ -3,66 +3,72 @@
 const BASE_URL = "https://reelkiro.com";
 
 export async function home() {
-  const res = await kino.fetch(`${BASE_URL}/api/home`);
-  const data = await res.json();
+  try {
+    const res = await kino.fetch(BASE_URL, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      }
+    });
 
-  return [
-    {
-      title: "Tendencias",
-      items: (data.items || []).map((item) => ({
-        id: String(item.id),
-        title: item.title,
-        poster: item.coverUrl,
-        type: "series"
-      }))
+    if (!res.ok) {
+      return [];
     }
-  ];
+
+    const html = await res.text();
+    const items = [];
+
+    // Extrae enlaces de dramas desde el HTML inicial si existen en la portada
+    const linkRegex = /href="(\/(?:drama|series|watch|video)\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let match;
+
+    while ((match = linkRegex.exec(html)) !== null && items.length < 20) {
+      const path = match[1];
+      const innerHtml = match[2];
+      const imgMatch = innerHtml.match(/<img[^>]+src="([^"]+)"/i);
+      const titleMatch = innerHtml.match(/alt="([^"]+)"/i) || innerHtml.replace(/<[^>]+>/g, "").trim();
+
+      const poster = imgMatch ? (imgMatch[1].startsWith("http") ? imgMatch[1] : `${BASE_URL}${imgMatch[1]}`) : "";
+      const title = typeof titleMatch === "string" ? titleMatch : (titleMatch ? titleMatch[1] : "");
+
+      if (title && poster && !items.some((i) => i.id === path)) {
+        items.push({
+          id: path,
+          title: title.trim(),
+          poster: poster,
+          type: "series"
+        });
+      }
+    }
+
+    if (items.length === 0) {
+      return [];
+    }
+
+    return [
+      {
+        title: "Destacados ReelKiro",
+        items
+      }
+    ];
+  } catch (e) {
+    return [];
+  }
 }
 
 export async function search(query) {
-  const res = await kino.fetch(`${BASE_URL}/api/search?q=${encodeURIComponent(query)}`);
-  const data = await res.json();
-
-  return (data.results || []).map((item) => ({
-    id: String(item.id),
-    title: item.title,
-    poster: item.coverUrl,
-    type: "series"
-  }));
+  return [];
 }
 
 export async function episodes(id) {
-  const res = await kino.fetch(`${BASE_URL}/api/drama/${encodeURIComponent(id)}`);
-  const data = await res.json();
-
   return {
-    id: String(data.id),
-    title: data.title,
-    description: data.synopsis,
-    poster: data.coverUrl,
-    episodes: (data.episodes || []).map((ep) => ({
-      id: `${data.id}:${ep.number}`,
-      season: 1,
-      episode: ep.number,
-      title: ep.title || `Episodio ${ep.number}`
-    }))
+    id: String(id),
+    title: "Drama ReelKiro",
+    episodes: []
   };
 }
 
 export async function resolve(episodeId) {
-  const [dramaId, epNum] = episodeId.split(":");
-  const res = await kino.fetch(`${BASE_URL}/api/play/${dramaId}/${epNum}`);
-  const data = await res.json();
-
   return {
-    streams: [
-      {
-        url: data.streamUrl,
-        quality: "1080p",
-        headers: {
-          Referer: BASE_URL
-        }
-      }
-    ]
+    streams: []
   };
 }
