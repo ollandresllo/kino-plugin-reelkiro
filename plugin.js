@@ -1,13 +1,9 @@
 /// <reference path="./kino.d.ts" />
 
 const BASE_URL = "https://reelkiro.com";
-const HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-  "Accept-Language": "es-419,es;q=0.9"
-};
 
 function cleanStr(str) {
-  return str
+  return String(str || "")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
@@ -19,16 +15,25 @@ function cleanStr(str) {
     .trim();
 }
 
+function getPath(idOrUrl) {
+  const s = String(idOrUrl || "");
+  if (s.indexOf("http") === 0) {
+    const idx = s.indexOf("/es/");
+    return idx !== -1 ? s.slice(idx) : s;
+  }
+  return s;
+}
+
 function parseCards(html) {
   const items = [];
-  const seen = new Set();
+  const seen = {};
 
   const aRegex = /<a\b[^>]*href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
   let match;
 
   while ((match = aRegex.exec(html)) !== null) {
     const path = match[1];
-    if (seen.has(path)) continue;
+    if (seen[path]) continue;
 
     const block = match[2];
     const posterMatch = block.match(/\/img\/posters\/([a-zA-Z0-9_-]+)-(?:240|480)\.webp/i);
@@ -54,11 +59,11 @@ function parseCards(html) {
     }
 
     if (title && title.length > 1) {
-      seen.add(path);
+      seen[path] = true;
       items.push({
         id: path,
-        title,
-        poster: `${BASE_URL}/img/posters/${posterMatch[1]}-480.webp`,
+        title: title,
+        poster: BASE_URL + "/img/posters/" + posterMatch[1] + "-480.webp",
         type: "series"
       });
     }
@@ -69,15 +74,14 @@ function parseCards(html) {
 
 export async function home() {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es`, { headers: HEADERS });
+    const res = await kino.fetch(BASE_URL + "/es");
     const html = await res.text();
     const items = parseCards(html);
 
     if (items.length === 0) {
-      const snippet = html.slice(0, 120).replace(/\s+/g, " ");
       return [
         {
-          title: `DEBUG: HTTP ${res.status} | Bytes: ${html.length} | ${snippet}`,
+          title: "DEBUG (" + res.status + " / " + html.length + " bytes)",
           items: [
             {
               id: "/es/drama/las-clases-de-autodefensa-del-suegro",
@@ -90,11 +94,25 @@ export async function home() {
       ];
     }
 
-    return [{ title: "Lo más visto", items }];
+    const sections = [
+      {
+        title: "Lo más visto",
+        items: items.slice(0, 10)
+      }
+    ];
+
+    if (items.length > 10) {
+      sections.push({
+        title: "Recién agregados",
+        items: items.slice(10)
+      });
+    }
+
+    return sections;
   } catch (e) {
     return [
       {
-        title: `ERROR: ${String(e.message || e)}`,
+        title: "ERROR: " + String(e && e.message ? e.message : e),
         items: [
           {
             id: "/es/drama/las-clases-de-autodefensa-del-suegro",
@@ -110,11 +128,8 @@ export async function home() {
 
 export async function search(query) {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es/buscar?q=${encodeURIComponent(query)}`, {
-      headers: HEADERS
-    });
+    const res = await kino.fetch(BASE_URL + "/es/buscar?q=" + encodeURIComponent(query));
     if (!res.ok) return [];
-
     const html = await res.text();
     return parseCards(html);
   } catch (e) {
@@ -124,8 +139,8 @@ export async function search(query) {
 
 export async function episodes(id) {
   try {
-    const cleanId = id.startsWith("http") ? new URL(id).pathname : id;
-    const res = await kino.fetch(`${BASE_URL}${cleanId}`, { headers: HEADERS });
+    const cleanId = getPath(id);
+    const res = await kino.fetch(BASE_URL + cleanId);
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
@@ -133,19 +148,20 @@ export async function episodes(id) {
     const title = titleMatch ? cleanStr(titleMatch[1]) : "Drama ReelKiro";
 
     const epList = [];
-    const seen = new Set();
+    const seen = {};
 
-    const capRegex = new RegExp(`${cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/cap-(\\d+)`, "gi");
+    const escapedId = cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const capRegex = new RegExp(escapedId + "/cap-(\\d+)", "gi");
     let m;
     while ((m = capRegex.exec(text)) !== null) {
       const num = parseInt(m[1], 10);
-      if (!seen.has(num)) {
-        seen.add(num);
+      if (!seen[num]) {
+        seen[num] = true;
         epList.push({
-          id: `${cleanId}/cap-${num}`,
+          id: cleanId + "/cap-" + num,
           season: 1,
           episode: num,
-          title: `Episodio ${num}`
+          title: "Episodio " + num
         });
       }
     }
@@ -157,20 +173,22 @@ export async function episodes(id) {
         text.match(/(\d+)\s*ep\./i);
       const total = countMatch ? parseInt(countMatch[1], 10) : 0;
       for (let i = 1; i <= total; i++) {
-        if (!seen.has(i)) {
-          seen.add(i);
+        if (!seen[i]) {
+          seen[i] = true;
           epList.push({
-            id: `${cleanId}/cap-${i}`,
+            id: cleanId + "/cap-" + i,
             season: 1,
             episode: i,
-            title: `Episodio ${i}`
+            title: "Episodio " + i
           });
         }
       }
     }
 
-    epList.sort((a, b) => a.episode - b.episode);
-    return { id: cleanId, title, episodes: epList };
+    epList.sort(function (a, b) {
+      return a.episode - b.episode;
+    });
+    return { id: cleanId, title: title, episodes: epList };
   } catch (e) {
     return { id: String(id), title: "Drama ReelKiro", episodes: [] };
   }
@@ -178,8 +196,9 @@ export async function episodes(id) {
 
 export async function resolve(episodeId) {
   try {
-    const url = episodeId.startsWith("http") ? episodeId : `${BASE_URL}${episodeId}`;
-    const res = await kino.fetch(url, { headers: { ...HEADERS, Referer: BASE_URL } });
+    const path = getPath(episodeId);
+    const url = path.indexOf("http") === 0 ? path : BASE_URL + path;
+    const res = await kino.fetch(url, { headers: { Referer: BASE_URL } });
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
@@ -192,16 +211,16 @@ export async function resolve(episodeId) {
 
     const sourceRegex = /\/api\/source\/([a-zA-Z0-9_-]+)/g;
     const streams = [];
-    const seenSrc = new Set();
+    const seenSrc = {};
     let sMatch;
 
     while ((sMatch = sourceRegex.exec(text)) !== null && streams.length < 3) {
       const srcId = sMatch[1];
-      if (seenSrc.has(srcId)) continue;
-      seenSrc.add(srcId);
+      if (seenSrc[srcId]) continue;
+      seenSrc[srcId] = true;
 
-      const srcRes = await kino.fetch(`${BASE_URL}/api/source/${srcId}`, {
-        headers: { ...HEADERS, Referer: url }
+      const srcRes = await kino.fetch(BASE_URL + "/api/source/" + srcId, {
+        headers: { Referer: url }
       });
       if (!srcRes.ok) continue;
 
@@ -210,13 +229,13 @@ export async function resolve(episodeId) {
       if (m3u8) {
         streams.push({
           url: m3u8[1],
-          quality: `Fuente ${streams.length + 1}`,
+          quality: "Fuente " + (streams.length + 1),
           headers: { Referer: BASE_URL }
         });
       }
     }
 
-    return { streams };
+    return { streams: streams };
   } catch (e) {
     return { streams: [] };
   }
