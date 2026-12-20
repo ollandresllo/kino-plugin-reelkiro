@@ -31,7 +31,7 @@ export async function search(query) {
   }));
 }
 
-export async function detail(id) {
+export async function episodes(id) {
   const res = await kino.fetch(`${BASE_URL}/api/drama/${encodeURIComponent(id)}`);
   const data = await res.json();
 
