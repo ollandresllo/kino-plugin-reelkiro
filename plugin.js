@@ -2,67 +2,81 @@
 
 const BASE_URL = "https://reelkiro.com";
 
-function normalizePoster(src) {
-  if (!src) return "";
-  if (src.startsWith("http")) return src;
-  return `${BASE_URL}${src.startsWith("/") ? "" : "/"}${src}`;
+function decodeHtml(str) {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\\u0026/g, "&")
+    .trim();
 }
 
-function parseDramasFromHtml(html) {
+function parseDramas(rawText) {
   const items = [];
   const seen = new Set();
 
-  // 1. Extrae enlaces directos del catálogo (/es/drama/slug-o-id)
-  const cardRegex = /<a[^>]+href="(\/es\/drama\/[^"?#]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  // Normaliza escapes de Next.js RSC y URLs codificadas de /_next/image
+  const text = decodeURIComponent(rawText.replace(/\\"/g, '"').replace(/\\\//g, "/"));
+
+  // Busca bloques donde aparezca un enlace (/es/...) junto con un póster (/img/posters/...webp)
+  const linkBlockRegex = /<a[^>]+href="(\/es\/[^"?#]+)"[^>]*>([\s\S]*?)<\/a>/gi;
   let match;
 
-  while ((match = cardRegex.exec(html)) !== null) {
+  while ((match = linkBlockRegex.exec(text)) !== null) {
     const path = match[1];
+    const block = match[2];
+
+    const posterMatch = block.match(/(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/i);
+    if (!posterMatch) continue;
+
+    // Ignora enlaces de categorías sueltas si hay muchos repetidos
     if (seen.has(path)) continue;
 
-    const block = match[2];
-    const imgMatch = block.match(/<img[^>]+(?:src|data-src)="([^"]+)"/i);
-    const headingMatch = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
-    const altMatch = block.match(/alt="([^"]+)"/i);
+    // Busca el título en encabezados (h2, h3), atributo alt o texto limpio dentro de la tarjeta
+    const titleMatch =
+      block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i) ||
+      block.match(/alt="([^"]+)"/i);
 
-    const rawTitle = headingMatch
-      ? headingMatch[1].replace(/<[^>]+>/g, "")
-      : altMatch
-      ? altMatch[1]
-      : "";
-    const title = rawTitle.replace(/\s+/g, " ").trim();
-    const poster = imgMatch ? normalizePoster(imgMatch[1]) : "";
-
-    if (title && poster) {
-      seen.add(path);
-      items.push({
-        id: path,
-        title,
-        poster,
-        type: "series"
-      });
+    let title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, "") : "";
+    if (!title) {
+      title = block
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\b\d+\s*ep\.?\b/gi, "")
+        .replace(/\b[\d.,]+\s*(?:mil\s*)?vistas\b/gi, "")
+        .replace(/^\s*\d+\s+/, "");
     }
+
+    title = decodeHtml(title.replace(/\s+/g, " "));
+    if (!title || title.length < 2) continue;
+
+    seen.add(path);
+    items.push({
+      id: path,
+      title,
+      poster: `${BASE_URL}${posterMatch[1]}`,
+      type: "series"
+    });
   }
 
-  // 2. Respaldo: extrae objetos JSON serializados de Next.js si el HTML no trajo tarjetas completas
+  // Respaldo: si Next.js envió los datos solo en formato JSON/RSC sin etiquetas <a>
   if (items.length === 0) {
-    const cleanText = html.replace(/\\"/g, '"');
-    const jsonRegex = /"slug"\s*:\s*"([^"]+)"[^}]*?"title"\s*:\s*"([^"]+)"[^}]*?"poster(?:Url)?"\s*:\s*"([^"]+)"/gi;
-    let jMatch;
+    const rscRegex = /"([a-zA-Z0-9-]+)"[^}]{0,250}?"([^"]{3,120})"[^}]{0,250}?"(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)"/g;
+    let rMatch;
 
-    while ((jMatch = jsonRegex.exec(cleanText)) !== null) {
-      const path = `/es/drama/${jMatch[1]}`;
-      if (seen.has(path)) continue;
+    while ((rMatch = rscRegex.exec(text)) !== null) {
+      const slug = rMatch[1];
+      const title = decodeHtml(rMatch[2]);
+      const posterPath = rMatch[3];
+      const path = `/es/drama/${slug}`;
 
-      const title = jMatch[2].trim();
-      const poster = normalizePoster(jMatch[3]);
-
-      if (title && poster) {
+      if (!seen.has(path) && !title.startsWith("/") && !title.startsWith("http")) {
         seen.add(path);
         items.push({
           id: path,
           title,
-          poster,
+          poster: `${BASE_URL}${posterPath}`,
           type: "series"
         });
       }
@@ -77,6 +91,7 @@ export async function home() {
     const res = await kino.fetch(`${BASE_URL}/es/dramas`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "es-419,es;q=0.9"
       }
     });
@@ -84,13 +99,13 @@ export async function home() {
     if (!res.ok) return [];
 
     const html = await res.text();
-    const items = parseDramasFromHtml(html);
+    const items = parseDramas(html);
 
     if (items.length === 0) return [];
 
     return [
       {
-        title: "Dramas Más Vistos",
+        title: "Dramas Populares",
         items: items.slice(0, 24)
       }
     ];
@@ -110,7 +125,7 @@ export async function search(query) {
 
     if (!res.ok) return [];
     const html = await res.text();
-    const all = parseDramasFromHtml(html);
+    const all = parseDramas(html);
     const q = query.toLowerCase().trim();
 
     return all.filter((item) => item.title.toLowerCase().includes(q));
@@ -130,10 +145,10 @@ export async function episodes(id) {
 
     const html = await res.text();
     const titleMatch = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, "").trim() : "Drama ReelKiro";
+    const title = titleMatch ? decodeHtml(titleMatch[1].replace(/<[^>]+>/g, "")) : "Drama ReelKiro";
 
     const epList = [];
-    const epRegex = /href="(\/es\/(?:drama|watch)\/[^"]+\/(?:ep|episode|capitulo)?-?(\d+))"/gi;
+    const epRegex = /href="(\/es\/[^"]+\/(?:ep|episode|capitulo)?-?(\d+))"/gi;
     const seenEp = new Set();
     let match;
 
@@ -181,9 +196,7 @@ export async function resolve(episodeId) {
     const cleanText = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
     const streamMatch = cleanText.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
 
-    if (!streamMatch) {
-      return { streams: [] };
-    }
+    if (!streamMatch) return { streams: [] };
 
     return {
       streams: [
