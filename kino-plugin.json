@@ -8,7 +8,8 @@
   "icon": "icon.png",
   "color": "#E50914",
   "hosts": [
-    "reelkiro.com"
+    "reelkiro.com", 
+    "https://crazymaplestudios.com"
   ],
   "capabilities": [
     "home",
