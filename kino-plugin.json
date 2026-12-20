@@ -1,7 +1,7 @@
 {
   "id": "reelkiro",
   "name": "ReelKiro",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "apiVersion": 7,
   "description": "Catálogo de dramas cortos y series verticales de ReelKiro.",
   "entry": "plugin.js",
