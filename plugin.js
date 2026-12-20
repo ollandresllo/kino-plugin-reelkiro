@@ -8,68 +8,60 @@ const HEADERS = {
 
 function cleanStr(str) {
   return str
-    .replace(/\\u0026/g, "&")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function extractDramas(html) {
+function parseCards(html) {
   const items = [];
   const seen = new Set();
 
-  // Desescapa comillas y barras del payload Next.js sin usar decodeURIComponent
-  const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
+  const aRegex = /<a\b[^>]*href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match;
 
-  // Método 1: Tarjetas HTML con <a href="/es/drama/...">
-  const aRegex = /<a[^>]+href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = aRegex.exec(text)) !== null) {
-    const path = m[1];
+  while ((match = aRegex.exec(html)) !== null) {
+    const path = match[1];
     if (seen.has(path)) continue;
 
-    const block = m[2];
-    const posterMatch = block.match(/(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/i);
-    const hMatch = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i) || block.match(/alt="([^"]+)"/i);
+    const block = match[2];
+    const posterMatch = block.match(/\/img\/posters\/([a-zA-Z0-9_-]+)-(?:240|480)\.webp/i);
+    if (!posterMatch) continue;
 
-    let title = hMatch ? cleanStr(hMatch[1]) : cleanStr(block.replace(/\b\d+\s*ep\.?\b/gi, "").replace(/\b[\d.,]+\s*(?:mil\s*)?vistas\b/gi, "").replace(/^\d+\s+/, ""));
-    if (title && posterMatch) {
+    // Extrae el título desde el span con line-clamp o encabezados
+    const spanTitle = block.match(/<span[^>]*line-clamp[^>]*>([\s\S]*?)<\/span>/i);
+    const headingTitle = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
+
+    let title = "";
+    if (spanTitle) {
+      title = cleanStr(spanTitle[1]);
+    } else if (headingTitle) {
+      title = cleanStr(headingTitle[1]);
+    } else {
+      title = cleanStr(
+        block
+          .replace(/<span[^>]*sr-only[^>]*>[\s\S]*?<\/span>/gi, "")
+          .replace(/\b\d+\s*vistas\b/gi, "")
+          .replace(/\b\d+\s*ep\.?\b/gi, "")
+          .replace(/\b(?:Nuevo|Subió \d+|Bajó \d+)\b/gi, "")
+          .replace(/^\d+\s+/, "")
+      );
+    }
+
+    if (title && title.length > 1) {
       seen.add(path);
       items.push({
         id: path,
         title,
-        poster: `${BASE_URL}${posterMatch[1]}`,
+        poster: `${BASE_URL}/img/posters/${posterMatch[1]}-480.webp`,
         type: "series"
       });
-    }
-  }
-
-  // Método 2: Datos JSON/RSC embebidos en Next.js cuando no hay tarjetas HTML directas
-  if (items.length === 0) {
-    const posterRegex = /(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/g;
-    let pMatch;
-    while ((pMatch = posterRegex.exec(text)) !== null) {
-      const idx = pMatch.index;
-      const windowText = text.slice(Math.max(0, idx - 400), Math.min(text.length, idx + 400));
-      const slugMatch = windowText.match(/"slug"\s*:\s*"([a-z0-9-]+)"/i) || windowText.match(/\/es\/drama\/([a-z0-9-]+)/i);
-      const titleMatch = windowText.match(/"title"\s*:\s*"([^"]{3,120})"/i);
-
-      if (slugMatch && titleMatch) {
-        const path = `/es/drama/${slugMatch[1]}`;
-        const title = cleanStr(titleMatch[1]);
-        if (!seen.has(path) && !title.startsWith("/") && !title.startsWith("http")) {
-          seen.add(path);
-          items.push({
-            id: path,
-            title,
-            poster: `${BASE_URL}${pMatch[1]}`,
-            type: "series"
-          });
-        }
-      }
     }
   }
 
@@ -78,13 +70,29 @@ function extractDramas(html) {
 
 export async function home() {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es/dramas`, { headers: HEADERS });
+    const res = await kino.fetch(`${BASE_URL}/es`, { headers: HEADERS });
     if (!res.ok) return [];
+
     const html = await res.text();
-    const items = extractDramas(html);
+    const items = parseCards(html);
 
     if (items.length === 0) return [];
-    return [{ title: "Dramas Más Vistos", items: items.slice(0, 24) }];
+
+    const sections = [
+      {
+        title: "Lo más visto",
+        items: items.slice(0, 10)
+      }
+    ];
+
+    if (items.length > 10) {
+      sections.push({
+        title: "Recién agregados",
+        items: items.slice(10)
+      });
+    }
+
+    return sections;
   } catch (e) {
     return [];
   }
@@ -92,12 +100,13 @@ export async function home() {
 
 export async function search(query) {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es/dramas?q=${encodeURIComponent(query)}`, { headers: HEADERS });
+    const res = await kino.fetch(`${BASE_URL}/es/buscar?q=${encodeURIComponent(query)}`, {
+      headers: HEADERS
+    });
     if (!res.ok) return [];
+
     const html = await res.text();
-    const items = extractDramas(html);
-    const q = query.toLowerCase().trim();
-    return items.filter((i) => i.title.toLowerCase().includes(q));
+    return parseCards(html);
   } catch (e) {
     return [];
   }
@@ -116,25 +125,36 @@ export async function episodes(id) {
     const epList = [];
     const seen = new Set();
 
-    // Busca enlaces explícitos /es/drama/<slug>/cap-<num>
     const capRegex = new RegExp(`${cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/cap-(\\d+)`, "gi");
     let m;
     while ((m = capRegex.exec(text)) !== null) {
       const num = parseInt(m[1], 10);
       if (!seen.has(num)) {
         seen.add(num);
-        epList.push({ id: `${cleanId}/cap-${num}`, season: 1, episode: num, title: `Episodio ${num}` });
+        epList.push({
+          id: `${cleanId}/cap-${num}`,
+          season: 1,
+          episode: num,
+          title: `Episodio ${num}`
+        });
       }
     }
 
-    // Si la página solo indica el total de episodios (ej. "47 ep." o "episodeCount":47), genera la lista completa
     if (epList.length <= 1) {
-      const countMatch = text.match(/"(?:episodeCount|totalEpisodes|episodesCount)"\s*:\s*(\d+)/i) || text.match(/(\d+)\s*ep\./i);
+      const countMatch =
+        text.match(/"(?:episodeCount|totalEpisodes|episodesCount)"\s*:\s*(\d+)/i) ||
+        text.match(/(\d+)\s*episodios/i) ||
+        text.match(/(\d+)\s*ep\./i);
       const total = countMatch ? parseInt(countMatch[1], 10) : 0;
       for (let i = 1; i <= total; i++) {
         if (!seen.has(i)) {
           seen.add(i);
-          epList.push({ id: `${cleanId}/cap-${i}`, season: 1, episode: i, title: `Episodio ${i}` });
+          epList.push({
+            id: `${cleanId}/cap-${i}`,
+            season: 1,
+            episode: i,
+            title: `Episodio ${i}`
+          });
         }
       }
     }
@@ -153,7 +173,6 @@ export async function resolve(episodeId) {
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
-    // 1. Busca si el .m3u8 ya viene directo en el HTML/RSC
     const directM3u8 = text.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/i);
     if (directM3u8) {
       return {
@@ -161,7 +180,6 @@ export async function resolve(episodeId) {
       };
     }
 
-    // 2. Consulta los IDs de /api/source/<id> detectados en el capítulo
     const sourceRegex = /\/api\/source\/([a-zA-Z0-9_-]+)/g;
     const streams = [];
     const seenSrc = new Set();
