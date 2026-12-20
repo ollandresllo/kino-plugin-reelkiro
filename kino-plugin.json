@@ -8,9 +8,8 @@
   "icon": "icon.png",
   "color": "#E50914",
   "hosts": [
-    "reelkiro.com", 
-    "reelkiro.com/es"
-  ],
+    "reelkiro.com"
+   ],
   "capabilities": [
     "home",
     "search",
