@@ -1,6 +1,6 @@
 /// <reference path="./kino.d.ts" />
 
-const BASE_URL = "https://reelkiro.com/es";
+const BASE_URL = "https://reelkiro.com";
 
 export async function home() {
   const res = await kino.fetch(`${BASE_URL}/api/home`);
