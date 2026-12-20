@@ -6,8 +6,7 @@
   "description": "Catálogo de dramas cortos y series verticales de ReelKiro.",
   "entry": "plugin.js",
   "hosts": [
-    "reelkiro.com",
-    "https://reelkiro.com"
+    "reelkiro.com"
   ],
   "capabilities": [
     "home",
