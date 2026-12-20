@@ -62,9 +62,10 @@ function parseCards(html) {
       seen[path] = true;
       items.push({
         id: path,
+        ref: path,
         title: title,
-        poster: BASE_URL + "/img/posters/" + posterMatch[1] + "-480.webp",
-        type: "series"
+        kind: "series",
+        poster: BASE_URL + "/img/posters/" + posterMatch[1] + "-480.webp"
       });
     }
   }
@@ -75,54 +76,31 @@ function parseCards(html) {
 export async function home() {
   try {
     const res = await kino.fetch(BASE_URL + "/es");
+    if (!res.ok) return [];
+
     const html = await res.text();
     const items = parseCards(html);
+    if (items.length === 0) return [];
 
-    if (items.length === 0) {
-      return [
-        {
-          title: "DEBUG (" + res.status + " / " + html.length + " bytes)",
-          items: [
-            {
-              id: "/es/drama/las-clases-de-autodefensa-del-suegro",
-              title: "Prueba directa (Toca aquí)",
-              poster: "https://reelkiro.com",
-              type: "series"
-            }
-          ]
-        }
-      ];
-    }
-
-    const sections = [
+    const rows = [
       {
+        id: "mas-vistos",
         title: "Lo más visto",
         items: items.slice(0, 10)
       }
     ];
 
     if (items.length > 10) {
-      sections.push({
+      rows.push({
+        id: "recien-agregados",
         title: "Recién agregados",
         items: items.slice(10)
       });
     }
 
-    return sections;
+    return rows;
   } catch (e) {
-    return [
-      {
-        title: "ERROR: " + String(e && e.message ? e.message : e),
-        items: [
-          {
-            id: "/es/drama/las-clases-de-autodefensa-del-suegro",
-            title: "Prueba directa",
-            poster: "https://reelkiro.com",
-            type: "series"
-          }
-        ]
-      }
-    ];
+    return [];
   }
 }
 
@@ -144,9 +122,6 @@ export async function episodes(id) {
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
-    const titleMatch = text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    const title = titleMatch ? cleanStr(titleMatch[1]) : "Drama ReelKiro";
-
     const epList = [];
     const seen = {};
 
@@ -159,6 +134,7 @@ export async function episodes(id) {
         seen[num] = true;
         epList.push({
           id: cleanId + "/cap-" + num,
+          ref: cleanId + "/cap-" + num,
           season: 1,
           episode: num,
           title: "Episodio " + num
@@ -177,6 +153,7 @@ export async function episodes(id) {
           seen[i] = true;
           epList.push({
             id: cleanId + "/cap-" + i,
+            ref: cleanId + "/cap-" + i,
             season: 1,
             episode: i,
             title: "Episodio " + i
@@ -188,9 +165,10 @@ export async function episodes(id) {
     epList.sort(function (a, b) {
       return a.episode - b.episode;
     });
-    return { id: cleanId, title: title, episodes: epList };
+
+    return epList;
   } catch (e) {
-    return { id: String(id), title: "Drama ReelKiro", episodes: [] };
+    return [];
   }
 }
 
