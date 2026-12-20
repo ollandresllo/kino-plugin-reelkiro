@@ -1,84 +1,74 @@
 /// <reference path="./kino.d.ts" />
 
 const BASE_URL = "https://reelkiro.com";
+const HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  "Accept-Language": "es-419,es;q=0.9"
+};
 
-function decodeHtml(str) {
+function cleanStr(str) {
   return str
+    .replace(/\\u0026/g, "&")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/\\u0026/g, "&")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
-function parseDramas(rawText) {
+function extractDramas(html) {
   const items = [];
   const seen = new Set();
 
-  // Normaliza escapes de Next.js RSC y URLs codificadas de /_next/image
-  const text = decodeURIComponent(rawText.replace(/\\"/g, '"').replace(/\\\//g, "/"));
+  // Desescapa comillas y barras del payload Next.js sin usar decodeURIComponent
+  const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
-  // Busca bloques donde aparezca un enlace (/es/...) junto con un póster (/img/posters/...webp)
-  const linkBlockRegex = /<a[^>]+href="(\/es\/[^"?#]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
-
-  while ((match = linkBlockRegex.exec(text)) !== null) {
-    const path = match[1];
-    const block = match[2];
-
-    const posterMatch = block.match(/(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/i);
-    if (!posterMatch) continue;
-
-    // Ignora enlaces de categorías sueltas si hay muchos repetidos
+  // Método 1: Tarjetas HTML con <a href="/es/drama/...">
+  const aRegex = /<a[^>]+href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = aRegex.exec(text)) !== null) {
+    const path = m[1];
     if (seen.has(path)) continue;
 
-    // Busca el título en encabezados (h2, h3), atributo alt o texto limpio dentro de la tarjeta
-    const titleMatch =
-      block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i) ||
-      block.match(/alt="([^"]+)"/i);
+    const block = m[2];
+    const posterMatch = block.match(/(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/i);
+    const hMatch = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i) || block.match(/alt="([^"]+)"/i);
 
-    let title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, "") : "";
-    if (!title) {
-      title = block
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\b\d+\s*ep\.?\b/gi, "")
-        .replace(/\b[\d.,]+\s*(?:mil\s*)?vistas\b/gi, "")
-        .replace(/^\s*\d+\s+/, "");
+    let title = hMatch ? cleanStr(hMatch[1]) : cleanStr(block.replace(/\b\d+\s*ep\.?\b/gi, "").replace(/\b[\d.,]+\s*(?:mil\s*)?vistas\b/gi, "").replace(/^\d+\s+/, ""));
+    if (title && posterMatch) {
+      seen.add(path);
+      items.push({
+        id: path,
+        title,
+        poster: `${BASE_URL}${posterMatch[1]}`,
+        type: "series"
+      });
     }
-
-    title = decodeHtml(title.replace(/\s+/g, " "));
-    if (!title || title.length < 2) continue;
-
-    seen.add(path);
-    items.push({
-      id: path,
-      title,
-      poster: `${BASE_URL}${posterMatch[1]}`,
-      type: "series"
-    });
   }
 
-  // Respaldo: si Next.js envió los datos solo en formato JSON/RSC sin etiquetas <a>
+  // Método 2: Datos JSON/RSC embebidos en Next.js cuando no hay tarjetas HTML directas
   if (items.length === 0) {
-    const rscRegex = /"([a-zA-Z0-9-]+)"[^}]{0,250}?"([^"]{3,120})"[^}]{0,250}?"(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)"/g;
-    let rMatch;
+    const posterRegex = /(\/img\/posters\/[a-zA-Z0-9_-]+\.webp)/g;
+    let pMatch;
+    while ((pMatch = posterRegex.exec(text)) !== null) {
+      const idx = pMatch.index;
+      const windowText = text.slice(Math.max(0, idx - 400), Math.min(text.length, idx + 400));
+      const slugMatch = windowText.match(/"slug"\s*:\s*"([a-z0-9-]+)"/i) || windowText.match(/\/es\/drama\/([a-z0-9-]+)/i);
+      const titleMatch = windowText.match(/"title"\s*:\s*"([^"]{3,120})"/i);
 
-    while ((rMatch = rscRegex.exec(text)) !== null) {
-      const slug = rMatch[1];
-      const title = decodeHtml(rMatch[2]);
-      const posterPath = rMatch[3];
-      const path = `/es/drama/${slug}`;
-
-      if (!seen.has(path) && !title.startsWith("/") && !title.startsWith("http")) {
-        seen.add(path);
-        items.push({
-          id: path,
-          title,
-          poster: `${BASE_URL}${posterPath}`,
-          type: "series"
-        });
+      if (slugMatch && titleMatch) {
+        const path = `/es/drama/${slugMatch[1]}`;
+        const title = cleanStr(titleMatch[1]);
+        if (!seen.has(path) && !title.startsWith("/") && !title.startsWith("http")) {
+          seen.add(path);
+          items.push({
+            id: path,
+            title,
+            poster: `${BASE_URL}${pMatch[1]}`,
+            type: "series"
+          });
+        }
       }
     }
   }
@@ -88,27 +78,13 @@ function parseDramas(rawText) {
 
 export async function home() {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es/dramas`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "es-419,es;q=0.9"
-      }
-    });
-
+    const res = await kino.fetch(`${BASE_URL}/es/dramas`, { headers: HEADERS });
     if (!res.ok) return [];
-
     const html = await res.text();
-    const items = parseDramas(html);
+    const items = extractDramas(html);
 
     if (items.length === 0) return [];
-
-    return [
-      {
-        title: "Dramas Populares",
-        items: items.slice(0, 24)
-      }
-    ];
+    return [{ title: "Dramas Más Vistos", items: items.slice(0, 24) }];
   } catch (e) {
     return [];
   }
@@ -116,19 +92,12 @@ export async function home() {
 
 export async function search(query) {
   try {
-    const res = await kino.fetch(`${BASE_URL}/es/dramas?q=${encodeURIComponent(query)}`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept-Language": "es-419,es;q=0.9"
-      }
-    });
-
+    const res = await kino.fetch(`${BASE_URL}/es/dramas?q=${encodeURIComponent(query)}`, { headers: HEADERS });
     if (!res.ok) return [];
     const html = await res.text();
-    const all = parseDramas(html);
+    const items = extractDramas(html);
     const q = query.toLowerCase().trim();
-
-    return all.filter((item) => item.title.toLowerCase().includes(q));
+    return items.filter((i) => i.title.toLowerCase().includes(q));
   } catch (e) {
     return [];
   }
@@ -136,79 +105,90 @@ export async function search(query) {
 
 export async function episodes(id) {
   try {
-    const url = id.startsWith("http") ? id : `${BASE_URL}${id}`;
-    const res = await kino.fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-      }
-    });
-
+    const cleanId = id.startsWith("http") ? new URL(id).pathname : id;
+    const res = await kino.fetch(`${BASE_URL}${cleanId}`, { headers: HEADERS });
     const html = await res.text();
-    const titleMatch = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    const title = titleMatch ? decodeHtml(titleMatch[1].replace(/<[^>]+>/g, "")) : "Drama ReelKiro";
+    const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
+
+    const titleMatch = text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    const title = titleMatch ? cleanStr(titleMatch[1]) : "Drama ReelKiro";
 
     const epList = [];
-    const epRegex = /href="(\/es\/[^"]+\/(?:ep|episode|capitulo)?-?(\d+))"/gi;
-    const seenEp = new Set();
-    let match;
+    const seen = new Set();
 
-    while ((match = epRegex.exec(html)) !== null) {
-      const epPath = match[1];
-      const epNum = parseInt(match[2], 10);
-      if (!seenEp.has(epNum)) {
-        seenEp.add(epNum);
-        epList.push({
-          id: epPath,
-          season: 1,
-          episode: epNum,
-          title: `Episodio ${epNum}`
-        });
+    // Busca enlaces explícitos /es/drama/<slug>/cap-<num>
+    const capRegex = new RegExp(`${cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/cap-(\\d+)`, "gi");
+    let m;
+    while ((m = capRegex.exec(text)) !== null) {
+      const num = parseInt(m[1], 10);
+      if (!seen.has(num)) {
+        seen.add(num);
+        epList.push({ id: `${cleanId}/cap-${num}`, season: 1, episode: num, title: `Episodio ${num}` });
+      }
+    }
+
+    // Si la página solo indica el total de episodios (ej. "47 ep." o "episodeCount":47), genera la lista completa
+    if (epList.length <= 1) {
+      const countMatch = text.match(/"(?:episodeCount|totalEpisodes|episodesCount)"\s*:\s*(\d+)/i) || text.match(/(\d+)\s*ep\./i);
+      const total = countMatch ? parseInt(countMatch[1], 10) : 0;
+      for (let i = 1; i <= total; i++) {
+        if (!seen.has(i)) {
+          seen.add(i);
+          epList.push({ id: `${cleanId}/cap-${i}`, season: 1, episode: i, title: `Episodio ${i}` });
+        }
       }
     }
 
     epList.sort((a, b) => a.episode - b.episode);
-
-    return {
-      id: String(id),
-      title,
-      episodes: epList
-    };
+    return { id: cleanId, title, episodes: epList };
   } catch (e) {
-    return {
-      id: String(id),
-      title: "Drama ReelKiro",
-      episodes: []
-    };
+    return { id: String(id), title: "Drama ReelKiro", episodes: [] };
   }
 }
 
 export async function resolve(episodeId) {
   try {
     const url = episodeId.startsWith("http") ? episodeId : `${BASE_URL}${episodeId}`;
-    const res = await kino.fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        Referer: BASE_URL
-      }
-    });
-
+    const res = await kino.fetch(url, { headers: { ...HEADERS, Referer: BASE_URL } });
     const html = await res.text();
-    const cleanText = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
-    const streamMatch = cleanText.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
+    const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
-    if (!streamMatch) return { streams: [] };
+    // 1. Busca si el .m3u8 ya viene directo en el HTML/RSC
+    const directM3u8 = text.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/i);
+    if (directM3u8) {
+      return {
+        streams: [{ url: directM3u8[1], quality: "Auto", headers: { Referer: BASE_URL } }]
+      };
+    }
 
-    return {
-      streams: [
-        {
-          url: streamMatch[1],
-          quality: "1080p",
-          headers: {
-            Referer: BASE_URL
-          }
-        }
-      ]
-    };
+    // 2. Consulta los IDs de /api/source/<id> detectados en el capítulo
+    const sourceRegex = /\/api\/source\/([a-zA-Z0-9_-]+)/g;
+    const streams = [];
+    const seenSrc = new Set();
+    let sMatch;
+
+    while ((sMatch = sourceRegex.exec(text)) !== null && streams.length < 3) {
+      const srcId = sMatch[1];
+      if (seenSrc.has(srcId)) continue;
+      seenSrc.add(srcId);
+
+      const srcRes = await kino.fetch(`${BASE_URL}/api/source/${srcId}`, {
+        headers: { ...HEADERS, Referer: url }
+      });
+      if (!srcRes.ok) continue;
+
+      const srcBody = (await srcRes.text()).replace(/\\\//g, "/");
+      const m3u8 = srcBody.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
+      if (m3u8) {
+        streams.push({
+          url: m3u8[1],
+          quality: `Fuente ${streams.length + 1}`,
+          headers: { Referer: BASE_URL }
+        });
+      }
+    }
+
+    return { streams };
   } catch (e) {
     return { streams: [] };
   }
