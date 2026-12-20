@@ -11,7 +11,7 @@
   "capabilities": [
     "home",
     "search",
-    "detail",
+    "episodes",
     "resolve"
   ]
 }
