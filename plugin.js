@@ -2,7 +2,7 @@
 
 const BASE_URL = "https://reelkiro.com";
 
-function cleanStr(str) {
+function cleanText(str) {
   return String(str || "")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
@@ -15,8 +15,8 @@ function cleanStr(str) {
     .trim();
 }
 
-function getPath(idOrUrl) {
-  const s = String(idOrUrl || "");
+function getPath(input) {
+  const s = String(input || "");
   if (s.indexOf("http") === 0) {
     const idx = s.indexOf("/es/");
     return idx !== -1 ? s.slice(idx) : s;
@@ -24,32 +24,58 @@ function getPath(idOrUrl) {
   return s;
 }
 
-function parseCards(html) {
+// Elimina bloques <script> y <style> de forma lineal para no saturar la RAM en Android
+function stripHeavyTags(html) {
+  let out = html;
+  const tags = ["script", "style", "svg"];
+  for (let t = 0; t < tags.length; t++) {
+    const tag = tags[t];
+    const openTag = "<" + tag;
+    const closeTag = "</" + tag + ">";
+    let start = out.indexOf(openTag);
+    while (start !== -1) {
+      const end = out.indexOf(closeTag, start);
+      if (end === -1) break;
+      out = out.slice(0, start) + out.slice(end + closeTag.length);
+      start = out.indexOf(openTag, start);
+    }
+  }
+  return out;
+}
+
+function parseDramasFast(rawHtml) {
+  const html = stripHeavyTags(rawHtml);
+  const parts = html.split(/<a\b/i);
   const items = [];
   const seen = {};
 
-  const aRegex = /<a\b[^>]*href="(\/es\/drama\/[^"?#/]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
+  for (let i = 1; i < parts.length; i++) {
+    const chunk = parts[i];
+    const endA = chunk.indexOf("</a>");
+    if (endA === -1) continue;
 
-  while ((match = aRegex.exec(html)) !== null) {
-    const path = match[1];
+    const aContent = chunk.slice(0, endA);
+    const hrefMatch = aContent.match(/href="(\/es\/drama\/[^"?#/]+)"/i);
+    if (!hrefMatch) continue;
+
+    const path = hrefMatch[1];
     if (seen[path]) continue;
 
-    const block = match[2];
-    const posterMatch = block.match(/\/img\/posters\/([a-zA-Z0-9_-]+)-(?:240|480)\.webp/i);
+    const posterMatch = aContent.match(/\/img\/posters\/([a-zA-Z0-9_-]+)-(?:240|480)\.webp/i);
     if (!posterMatch) continue;
 
-    const spanTitle = block.match(/<span[^>]*line-clamp[^>]*>([\s\S]*?)<\/span>/i);
-    const headingTitle = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
+    const spanMatch = aContent.match(/<span[^>]*line-clamp[^>]*>([\s\S]*?)<\/span>/i);
+    const hMatch = aContent.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
 
     let title = "";
-    if (spanTitle) {
-      title = cleanStr(spanTitle[1]);
-    } else if (headingTitle) {
-      title = cleanStr(headingTitle[1]);
+    if (spanMatch) {
+      title = cleanText(spanMatch[1]);
+    } else if (hMatch) {
+      title = cleanText(hMatch[1]);
     } else {
-      title = cleanStr(
-        block
+      title = cleanText(
+        aContent
+          .slice(aContent.indexOf(">") + 1)
           .replace(/<span[^>]*sr-only[^>]*>[\s\S]*?<\/span>/gi, "")
           .replace(/\b\d+\s*vistas\b/gi, "")
           .replace(/\b\d+\s*ep\.?\b/gi, "")
@@ -79,7 +105,7 @@ export async function home() {
     if (!res.ok) return [];
 
     const html = await res.text();
-    const items = parseCards(html);
+    const items = parseDramasFast(html);
     if (items.length === 0) return [];
 
     const rows = [
@@ -109,7 +135,7 @@ export async function search(query) {
     const res = await kino.fetch(BASE_URL + "/es/buscar?q=" + encodeURIComponent(query));
     if (!res.ok) return [];
     const html = await res.text();
-    return parseCards(html);
+    return parseDramasFast(html);
   } catch (e) {
     return [];
   }
@@ -119,9 +145,10 @@ export async function episodes(id) {
   try {
     const cleanId = getPath(id);
     const res = await kino.fetch(BASE_URL + cleanId);
+    if (!res.ok) return [];
+
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
-
     const epList = [];
     const seen = {};
 
@@ -177,16 +204,20 @@ export async function resolve(episodeId) {
     const path = getPath(episodeId);
     const url = path.indexOf("http") === 0 ? path : BASE_URL + path;
     const res = await kino.fetch(url, { headers: { Referer: BASE_URL } });
+    if (!res.ok) return { streams: [] };
+
     const html = await res.text();
     const text = html.replace(/\\"/g, '"').replace(/\\\//g, "/");
 
+    // 1. Si el video .m3u8 viene directo, lo entrega sin pasar por scripts de anuncios
     const directM3u8 = text.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/i);
     if (directM3u8) {
       return {
-        streams: [{ url: directM3u8[1], quality: "Auto", headers: { Referer: BASE_URL } }]
+        streams: [{ url: directM3u8[1], quality: "HD Sin Anuncios", headers: { Referer: BASE_URL } }]
       };
     }
 
+    // 2. Consulta directa a /api/source/<id> saltando la interfaz web y sus anuncios
     const sourceRegex = /\/api\/source\/([a-zA-Z0-9_-]+)/g;
     const streams = [];
     const seenSrc = {};
@@ -207,7 +238,7 @@ export async function resolve(episodeId) {
       if (m3u8) {
         streams.push({
           url: m3u8[1],
-          quality: "Fuente " + (streams.length + 1),
+          quality: "Servidor " + (streams.length + 1),
           headers: { Referer: BASE_URL }
         });
       }
